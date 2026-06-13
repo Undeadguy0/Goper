@@ -35,3 +35,11 @@ type WrongEntryType struct {
 func (e WrongEntryType) Error() string {
 	return fmt.Sprintf("неверный тип элемента ФС по пути %q, ожидался/лась %q", e.Path, e.Type)
 }
+
+type FSEntryOpeningError struct {
+	Path string
+}
+
+func (e FSEntryOpeningError) Error() string {
+	return fmt.Sprintf("Ошбибка открытия/получения метаданных элемента ФС %q", e.Path)
+}

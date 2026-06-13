@@ -2,15 +2,18 @@ package fileutils
 
 import (
 	"GOPER/apperrors"
-	"GOPER/cmd"
+	"GOPER/types"
 	"GOPER/utils"
-	"errors"
+	"context"
+	"math"
+	"os"
 	"path/filepath"
 )
 
 type FileNode struct {
 	Name                string
 	Path                string
+	Category            *string
 	FileTypeDescription *string
 	FileLang            *string
 	IsBinary            *bool
@@ -18,33 +21,45 @@ type FileNode struct {
 	SideDesc            *string
 }
 
-func WithRules(metaRules cmd.FilesMetaSet, fullPath string, meta FileInfo, fileSize float64) (*FileNode, error) {
-	name := filepath.Base(fullPath)
-	if name == "." {
-		return nil, errors.New("Пустой путь!")
-	}
-	newNode := FileNode{Name: name, Path: fullPath}
-
-	if metaRules.BinFlagEnabled {
-		newNode.IsBinary = &meta.IsBinary
-	}
-
-	switch metaRules.FileSize {
-	case cmd.Undefined:
-		return nil, apperrors.WrongFileSizeDivisorEnum
-	case cmd.Unset:
-		newNode.Size = nil
+func CollectMeta(path string, rules types.FilesMetaSet, context context.Context) (*FileNode, error) {
+	select {
+	case <-context.Done():
+		return nil, nil
 	default:
-		newNode.Size = utils.Ptr(fileSize / float64(metaRules.FileSize))
-	}
+		newNode := FileNode{Path: path, Name: filepath.Base(path)}
+		meta, osErr := os.Stat(path)
+		if osErr != nil {
+			return nil, apperrors.FSEntryOpeningError{Path: path}
+		}
 
-	if metaRules.FileDescEnabled {
-		newNode.FileTypeDescription = &meta.Description
-	}
+		switch rules.FileSize {
+		case types.Unset: // просто пропускаем, пусть остается nil
+		case types.Undefined:
+			return nil, apperrors.WrongFileSizeDivisorEnum
+		default:
+			newNode.Size = utils.Ptr(math.Round(float64(meta.Size()) / float64(rules.FileSize)))
+			newNode.SideDesc = utils.Ptr(rules.FileSize.String())
+		}
 
-	if metaRules.LangEnabled {
-		newNode.FileLang = &meta.Language
-	}
+		// учитывая специфику применения, тут не может пустой вводный путь
+		info, _ := GetFileInfoForPath(path)
 
-	return &newNode, nil
+		if rules.BinFlagEnabled {
+			newNode.IsBinary = &info.IsBinary
+		}
+
+		if rules.FileDescEnabled {
+			newNode.FileTypeDescription = &info.Description
+		}
+
+		if rules.LangEnabled {
+			newNode.FileLang = &info.Language
+		}
+
+		if rules.FileCategoryEnabled {
+			newNode.Category = &info.Category
+		}
+
+		return &newNode, nil
+	}
 }

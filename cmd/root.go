@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"GOPER/apperrors"
+	"GOPER/filesystem"
+	"GOPER/types"
 	"GOPER/utils"
 	"errors"
 	"fmt"
@@ -10,49 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 )
-
-type SizeDesc float64 // делитель
-
-const (
-	_     SizeDesc = iota
-	Bytes SizeDesc = 1 << (10 * (iota - 1))
-	KBytes
-	MBytes
-	GBytes
-
-	Undefined SizeDesc = -1
-	Unset     SizeDesc = 0
-)
-
-func (sd SizeDesc) String() string {
-	switch sd {
-	case Bytes:
-		return "b"
-	case KBytes:
-		return "kb"
-	case MBytes:
-		return "mb"
-	case GBytes:
-		return "gb"
-	default:
-		return "uknown"
-	}
-}
-
-func FromStr(s string) SizeDesc {
-	switch strings.ToLower(s) {
-	case "b":
-		return Bytes
-	case "kb":
-		return KBytes
-	case "mb":
-		return MBytes
-	case "gb":
-		return GBytes
-	default:
-		return Undefined
-	}
-}
 
 type SerializationType string
 
@@ -92,23 +51,18 @@ func (t SerializationType) String() string {
 	return string(t)
 }
 
-type FilesMetaSet struct {
-	LangEnabled     bool
-	FileDescEnabled bool
-	BinFlagEnabled  bool
-	FileSize        SizeDesc
-}
-
-func setFromFlags() FilesMetaSet {
-	newMeta := FilesMetaSet{}
+func SetFromFlags() types.FilesMetaSet {
+	newMeta := types.FilesMetaSet{}
 	if allMeta {
 		newMeta.BinFlagEnabled = true
 		newMeta.FileDescEnabled = true
 		newMeta.LangEnabled = true
+		newMeta.FileCategoryEnabled = true
 	} else {
 		newMeta.BinFlagEnabled = enableBinaryFlag
 		newMeta.FileDescEnabled = enableFileDescription
 		newMeta.LangEnabled = enableFileLang
+		newMeta.FileCategoryEnabled = enableCategory
 	}
 	return newMeta
 }
@@ -136,14 +90,20 @@ var (
 	enableFileDescription bool
 	enableBinaryFlag      bool
 	enableSize            string
+	enableCategory        bool
 
 	//политика сборки
 	collectBinaries   bool
 	serializationType string
 
 	rootCmd = &cobra.Command{
-		Use:     "goper",
-		Args:    cobra.ExactArgs(1),
+		Use: "goper",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 && len(filePaths) == 0 && len(dirsPaths) == 0 {
+				return errors.New("Требуется хотя бы один входной файл/папка")
+			}
+			return nil
+		},
 		Short:   "goper - cat c поддержкой сериализации и метаданных",
 		Long:    "goper - утилита для объединения текстовых файлов с сохранением метаданных и сериализацией на GO",
 		Version: "1.0.0",
@@ -154,7 +114,7 @@ var (
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Получем текущую директорию
-			workDir, err := utils.GetWD()
+			workDir, err := filesystem.GetWD()
 			if err != nil {
 				return errors.New("Ошибка определения рабочей директории!")
 			}
@@ -165,7 +125,7 @@ var (
 				panic("TODO: implement extract")
 			case "archive":
 				// собираем набор метаданных из флагов
-				metaSet := setFromFlags()
+				metaSet := SetFromFlags()
 
 				// Определяем сериализацию
 				var selectedSerType SerializationType
@@ -182,14 +142,14 @@ var (
 				}
 
 				// Нормализуем пути
-				utils.NormalizePaths(workDir, &ignoringDirsPaths, &ignoringFilePaths, &dirsPaths, &filePaths)
+				filesystem.NormalizePaths(workDir, &ignoringDirsPaths, &ignoringFilePaths, &dirsPaths, &filePaths)
 
 				// Проверяем все указанные пути
-				if err := utils.CheckPathes(false, ignoringDirsPaths, dirsPaths); err != nil {
+				if err := filesystem.CheckPathes(false, ignoringDirsPaths, dirsPaths); err != nil {
 					return err
 				}
 
-				if err := utils.CheckPathes(true, ignoringFilePaths, filePaths); err != nil {
+				if err := filesystem.CheckPathes(true, ignoringFilePaths, filePaths); err != nil {
 					return err
 				}
 
@@ -229,6 +189,7 @@ func init() {
 	rootCmd.Flags().BoolVarP(&enableFileDescription, "enable-desc", "ed", false, "Отображать пояснение по файлу")
 	rootCmd.Flags().BoolVarP(&enableBinaryFlag, "enable-bin-fl", "eb", false, "Отображать, является ли файл бинарным")
 	rootCmd.Flags().StringVarP(&enableSize, "enable-size", "s", "-", "Отображать размер файла. Поддерживает расширения: b(байты), kb(килобайты), mb(мегабайты), gb(гигабайты). Регистр не важен, если флаг указан, но без расширения, используются байты")
+	rootCmd.Flags().BoolVarP(&enableCategory, "enable-category", "ec", false, "Отображать категорию файла")
 
 	rootCmd.ValidArgs = []string{"extract", "archive"}
 }
