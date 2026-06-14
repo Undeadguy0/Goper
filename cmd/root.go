@@ -1,55 +1,16 @@
 package cmd
 
 import (
-	"GOPER/apperrors"
 	"GOPER/filesystem"
 	"GOPER/types"
 	"GOPER/utils"
+	"context"
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 )
-
-type SerializationType string
-
-const (
-	XML  SerializationType = "xml"
-	JSON SerializationType = "json"
-	TOML SerializationType = "toml"
-	YAML SerializationType = "yaml"
-)
-
-var SUPPORTED_TYPES = []string{"json", "toml", "yaml", "xml"}
-
-func ParseSerializationType(s string) (SerializationType, error) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "json", "js":
-		return JSON, nil
-	case "xml":
-		return XML, nil
-	case "toml":
-		return TOML, nil
-	case "yaml", "yml":
-		return YAML, nil
-	default:
-		return "", apperrors.SerializationTypeError{Value: s, Supported: SUPPORTED_TYPES}
-	}
-}
-
-func (t SerializationType) IsValid() bool {
-	switch t {
-	case XML, JSON, TOML, YAML:
-		return true
-	}
-	return false
-}
-
-func (t SerializationType) String() string {
-	return string(t)
-}
 
 func SetFromFlags() types.FilesMetaSet {
 	newMeta := types.FilesMetaSet{}
@@ -82,7 +43,7 @@ var (
 	output string
 
 	//глубина
-	depth uint16
+	depth int
 
 	//мета
 	allMeta               bool
@@ -104,8 +65,18 @@ var (
 			}
 			return nil
 		},
-		Short:   "goper - cat c поддержкой сериализации и метаданных",
-		Long:    "goper - утилита для объединения текстовых файлов с сохранением метаданных и сериализацией на GO",
+		Short: "goper - cat c поддержкой сериализации и метаданных",
+		Long: `goper — современный cat с поддержкой метаданных и разных форматов вывода.
+
+Поддерживает два режима работы:
+
+  1. Простой (cat-like):
+     goper file1.txt file2.go result.txt
+     goper *.go output.json
+
+  2. Расширенный (с флагами):
+     goper archive -d src -o result.yaml --all-meta
+     goper -f main.go -f utils.go -o archive.json`,
 		Version: "1.0.0",
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			if verbose {
@@ -119,45 +90,99 @@ var (
 				return errors.New("Ошибка определения рабочей директории!")
 			}
 
-			// Определяем тип операции
-			switch args[0] {
-			case "extract":
-				panic("TODO: implement extract")
-			case "archive":
-				// собираем набор метаданных из флагов
-				metaSet := SetFromFlags()
+			var targetOutput types.OutputTarget
+			var targetFilesMetas []types.FileNode
+			var targetSerealization types.SerializationType
+			var metaSet types.FilesMetaSet
 
-				// Определяем сериализацию
-				var selectedSerType SerializationType
-				if serializationType == "" {
-					selectedSerType = JSON
+			// собираем набор метаданных из флагов
+			metaSet = SetFromFlags()
+
+			// Нормализуем пути
+			filesystem.NormalizePaths(workDir, &ignoringDirsPaths, &ignoringFilePaths, &dirsPaths, &filePaths)
+
+			// Проверяем все указанные пути
+			if err := filesystem.CheckPathes(false, ignoringDirsPaths, dirsPaths); err != nil {
+				return err
+			}
+
+			if err := filesystem.CheckPathes(true, ignoringFilePaths, filePaths); err != nil {
+				return err
+			}
+
+			// Определяем сериализацию
+			if serializationType == "" {
+				targetSerealization = types.JSON
+			} else {
+				detected, err := types.ParseSerializationType(serializationType)
+				if err != nil {
+					fmt.Println(os.Stderr, err.Error())
+					os.Exit(1)
+				}
+
+				targetSerealization = detected
+			}
+			// сat-like режим
+			if len(dirsPaths) == 0 && len(filePaths) == 0 {
+				if len(args) == 1 {
+					// он априори вернет stdout, ошибки быть не может
+					targetOutput, _ = types.SelectOutput(workDir, "")
 				} else {
-					detected, err := ParseSerializationType(serializationType)
+					tOut, err := types.SelectOutput(workDir, args[len(args)-1])
 					if err != nil {
-						fmt.Println(os.Stderr, err.Error())
-						os.Exit(1)
+						return err
+					}
+					targetOutput = tOut
+				}
+
+				filePaths = append(filePaths, args[:len(args)-1]...)
+				filesystem.NormalizePaths(workDir, &filePaths)
+				collected, err := filesystem.CollectTargetFilesMeta(metaSet, context.Background(), filePaths...)
+
+				if err != nil {
+					return err
+				}
+
+				targetFilesMetas = append(targetFilesMetas, collected...)
+			} else {
+				// Определяем тип операции
+				switch args[0] {
+				case "extract":
+					panic("TODO: implement extract")
+				case "archive":
+					//делаем из игнорируемых множества для удобства
+					ignoringFilesSet := utils.IntoSet(ignoringFilePaths)
+					ignoringDirsPaths := utils.IntoSet(ignoringDirsPaths)
+
+					collected, err := filesystem.GracefullyCollectMeta(metaSet, &ignoringFilesSet, &ignoringDirsPaths, &dirsPaths, &filePaths, depth)
+					if err != nil {
+						return err
 					}
 
-					selectedSerType = detected
+					targetFilesMetas = append(targetFilesMetas, collected...)
+
+					//	fmt.Println("hello from archive")
 				}
+			}
 
-				// Нормализуем пути
-				filesystem.NormalizePaths(workDir, &ignoringDirsPaths, &ignoringFilePaths, &dirsPaths, &filePaths)
+			// === Сборка архива ===
+			archive, err := filesystem.BuildArchive(targetFilesMetas, context.Background())
+			if err != nil {
+				return err
+			}
 
-				// Проверяем все указанные пути
-				if err := filesystem.CheckPathes(false, ignoringDirsPaths, dirsPaths); err != nil {
+			// === Запись ===
+			if targetOutput.Writer == nil {
+				// Определяем вывод, если ещё не определили
+				tOut, err := types.SelectOutput(workDir, output)
+				if err != nil {
 					return err
 				}
+				targetOutput = tOut
+			}
 
-				if err := filesystem.CheckPathes(true, ignoringFilePaths, filePaths); err != nil {
-					return err
-				}
-
-				//делаем из игнорируемых множества для удобства
-				ignoringFilesSet := utils.IntoSet(ignoringFilePaths)
-				ignoringDirsPaths := utils.IntoSet(ignoringDirsPaths)
-
-				fmt.Println("hello from archive")
+			if err := filesystem.WriteArchive(archive, targetOutput, targetSerealization); err != nil {
+				return fmt.Errorf("failed to write output: %w", err)
 			}
 
 			return nil
@@ -173,23 +198,30 @@ func Execute() {
 }
 
 func init() {
-	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "включить режим подробного вывода")
+	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "включить подробный вывод")
 
-	rootCmd.Flags().StringArrayVarP(&ignoringDirsPaths, "ignore-dirs", "id", []string{}, "Пути к директориям, которые следует игнорировать")
-	rootCmd.Flags().StringArrayVarP(&dirsPaths, "start-dirs", "d", []string{}, "Пути к директориям, в которых следует производить склеивание файлов. По-умолчанию производится из директории запуска")
-	rootCmd.Flags().StringArrayVarP(&ignoringFilePaths, "ignore-files", "if", []string{}, "Пути к файлам, которые следует игнорировать")
-	rootCmd.Flags().StringArrayVarP(&filePaths, "files", "f", []string{}, "Пути к файлам, которые следует склеивать")
+	// Пути
+	rootCmd.Flags().StringArrayVarP(&ignoringDirsPaths, "ignore-dirs", "I", []string{}, "директории, которые нужно игнорировать")
+	rootCmd.Flags().StringArrayVarP(&dirsPaths, "start-dirs", "d", []string{}, "директории для обработки (по умолчанию — текущая)")
+	rootCmd.Flags().StringArrayVarP(&ignoringFilePaths, "ignore-files", "F", []string{}, "файлы, которые нужно игнорировать")
+	rootCmd.Flags().StringArrayVarP(&filePaths, "files", "f", []string{}, "конкретные файлы для обработки")
 
-	rootCmd.Flags().StringVarP(&output, "output", "o", "", "Путь вывода итогового файла. По-умолчанию вывод происходит в stdout. Также есть алиасы для остальных потоков: stdin - \"in\", \"0\", \"stdin\"; stdout - \"out\", \"1\", \"stdout\"; stderr - \"err\", \"2\", \"stderr\"")
+	// Вывод
+	rootCmd.Flags().StringVarP(&output, "output", "o", "", "путь для сохранения результата (по умолчанию — stdout)")
 
-	rootCmd.Flags().Uint16Var(&depth, "max-depth", 0, "Максимальная глубина поиска файлов для склейки. По-умолчанию производит полный поиск")
+	// Глубина
+	rootCmd.Flags().IntVarP(&depth, "max-depth", "D", -1, "максимальная глубина рекурсии (-1 = без ограничений)")
 
-	rootCmd.Flags().BoolVarP(&allMeta, "all-meta", "a", false, "Отображать все метаданные о файле")
-	rootCmd.Flags().BoolVarP(&enableFileLang, "enable-lang", "el", false, "Отображать ЯП файла")
-	rootCmd.Flags().BoolVarP(&enableFileDescription, "enable-desc", "ed", false, "Отображать пояснение по файлу")
-	rootCmd.Flags().BoolVarP(&enableBinaryFlag, "enable-bin-fl", "eb", false, "Отображать, является ли файл бинарным")
-	rootCmd.Flags().StringVarP(&enableSize, "enable-size", "s", "-", "Отображать размер файла. Поддерживает расширения: b(байты), kb(килобайты), mb(мегабайты), gb(гигабайты). Регистр не важен, если флаг указан, но без расширения, используются байты")
-	rootCmd.Flags().BoolVarP(&enableCategory, "enable-category", "ec", false, "Отображать категорию файла")
+	// Метаданные
+	rootCmd.Flags().BoolVarP(&allMeta, "all-meta", "a", false, "включить все доступные метаданные")
+	rootCmd.Flags().BoolVarP(&enableFileLang, "enable-lang", "l", false, "добавлять язык файла")
+	rootCmd.Flags().BoolVarP(&enableFileDescription, "enable-desc", "e", false, "добавлять описание типа файла")
+	rootCmd.Flags().BoolVarP(&enableBinaryFlag, "enable-bin", "b", false, "добавлять признак бинарного файла")
+	rootCmd.Flags().StringVarP(&enableSize, "enable-size", "s", "-", "добавлять размер файла (b/kb/mb/gb)")
+	rootCmd.Flags().BoolVarP(&enableCategory, "enable-category", "c", false, "добавлять категорию файла")
 
-	rootCmd.ValidArgs = []string{"extract", "archive"}
+	// Сериализация
+	rootCmd.Flags().StringVarP(&serializationType, "format", "t", "json", "формат вывода (json|yaml|toml|xml)")
+
+	rootCmd.ValidArgs = []string{"archive", "extract"}
 }

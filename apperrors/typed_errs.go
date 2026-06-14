@@ -41,5 +41,34 @@ type FSEntryOpeningError struct {
 }
 
 func (e FSEntryOpeningError) Error() string {
-	return fmt.Sprintf("Ошбибка открытия/получения метаданных элемента ФС %q", e.Path)
+	return fmt.Sprintf("Ошибка открытия/получения метаданных элемента ФС %q", e.Path)
+}
+
+type FSEntryCheckType int
+
+const (
+	PATH_ALREADY_IN_USE FSEntryCheckType = iota
+	PARENT_DIR_NOT_EXISTS
+	NO_PERMISSIONS
+	INVALID_PATH
+)
+
+type FSEntryCheckError struct {
+	Path string
+	Type FSEntryCheckType
+}
+
+func (e FSEntryCheckError) Error() string {
+	switch e.Type {
+	case PARENT_DIR_NOT_EXISTS:
+		return fmt.Sprintf("Ошибка, родительская директория %q в пути записи не существует", e.Path)
+	case PATH_ALREADY_IN_USE:
+		return fmt.Sprintf("Ошибка, путь %q уже занят", e.Path)
+	case NO_PERMISSIONS:
+		return fmt.Sprintf("Ошибка, недостаточно прав для проверки/записи в папку %q", e.Path)
+	case INVALID_PATH:
+		return fmt.Sprintf("Ошибка, невалидный путь записи '%q'", e.Path)
+	}
+
+	return ""
 }

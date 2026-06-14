@@ -6,6 +6,7 @@ import (
 	"GOPER/types"
 	"GOPER/utils"
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,6 +18,56 @@ import (
 
 func GetWD() (string, error) {
 	return os.Getwd()
+}
+
+// CheckWritePointFree проверяет, можно ли создать/записать файл по указанному пути.
+// Возвращает nil, если путь свободен для записи.
+func CheckWritePointFree(path string) error {
+	if path == "" {
+		return apperrors.FSEntryCheckError{
+			Path: path,
+			Type: apperrors.INVALID_PATH,
+		}
+	}
+
+	dir := filepath.Dir(path)
+
+	// Проверяем, существует ли родительская директория
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return apperrors.FSEntryCheckError{
+				Path: dir,
+				Type: apperrors.PARENT_DIR_NOT_EXISTS,
+			}
+		}
+		if os.IsPermission(err) {
+			return apperrors.FSEntryCheckError{
+				Path: dir,
+				Type: apperrors.NO_PERMISSIONS,
+			}
+		}
+		return fmt.Errorf("cannot access parent directory %s: %w", dir, err)
+	}
+
+	// Проверяем сам файл
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil // путь свободен — можно создавать
+		}
+		if os.IsPermission(err) {
+			return apperrors.FSEntryCheckError{
+				Path: path,
+				Type: apperrors.NO_PERMISSIONS,
+			}
+		}
+		return fmt.Errorf("cannot check path %s: %w", path, err)
+	}
+
+	// Файл уже существует
+	return apperrors.FSEntryCheckError{
+		Path: path,
+		Type: apperrors.PATH_ALREADY_IN_USE,
+	}
 }
 
 // Функция нормализации путей (делает их абсолютными по необходимости)
@@ -64,9 +115,9 @@ func CollectFilesMeta(
 	ignoringFiles, ignoringDirs *utils.PathSet,
 	ctx context.Context,
 	maxDepth int, // -1 = без ограничения
-) ([]fileutils.FileNode, error) {
+) ([]types.FileNode, error) {
 
-	var files []fileutils.FileNode
+	var files []types.FileNode
 	var mu sync.Mutex
 
 	g, ctx := errgroup.WithContext(ctx)
@@ -149,13 +200,13 @@ func CollectTargetFilesMeta(
 	rules types.FilesMetaSet,
 	ctx context.Context,
 	files ...string,
-) ([]fileutils.FileNode, error) {
+) ([]types.FileNode, error) {
 
 	if len(files) == 0 {
 		return nil, nil
 	}
 
-	metas := make([]fileutils.FileNode, 0, len(files))
+	metas := make([]types.FileNode, 0, len(files))
 	var mu sync.Mutex
 
 	g, ctx := errgroup.WithContext(ctx)
@@ -189,17 +240,16 @@ func GracefullyCollectMeta(
 	ignoringFiles, ignoringDirs *utils.PathSet,
 	targetDirs, targetFiles *[]string,
 	maxDepth int,
-) ([]fileutils.FileNode, error) {
+) ([]types.FileNode, error) {
 
 	if (targetDirs == nil || len(*targetDirs) == 0) &&
 		(targetFiles == nil || len(*targetFiles) == 0) {
 		return nil, nil
 	}
 
-	var files []fileutils.FileNode
+	var files []types.FileNode
 	var mu sync.Mutex
 
-	// Создаём контекст с отменой
 	g, ctx := errgroup.WithContext(context.Background())
 
 	// Собираем конкретные файлы
